@@ -1,11 +1,13 @@
 {
-  "installCommand": "npm ci",
-  "buildCommand": "npm run build:web",
-  "outputDirectory": "dist",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "functions": {
+    "api/study.js": { "includeFiles": "study/index.html" }
+  },
   "rewrites": [
-    {
-      "source": "/study/:path*",
-      "destination": "/index.html"
-    }
+    { "source": "/study/:path*", "destination": "/api/study" }
   ]
 }

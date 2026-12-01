@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>토익 650 단어장</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard-dynamic-subset.css">
+<style>
+  :root { color-scheme: dark; background: #171717; color: #f4f4f4; font-family: Pretendard, system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px; }
+  main { width: min(100%, 400px); border: 1px solid #383838; border-radius: 18px; padding: clamp(24px, 6vw, 36px); background: #212121; }
+  h1 { margin: 0 0 28px; font-size: clamp(24px, 5vw, 32px); letter-spacing: -.04em; }
+  label, input, button { display: block; }
+  label { margin-bottom: 8px; }
+  input, button { width: 100%; padding: 11px 14px; border: 1px solid #555; border-radius: 10px; font: inherit; }
+  input { background: #171717; color: #f4f4f4; }
+  button { margin-top: 12px; color: #171717; background: #f4f4f4; border-color: #f4f4f4; font-weight: 650; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  #notice { margin: 14px 0 0; color: #ddd; line-height: 1.5; }
+  #notice:empty { margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>토익 650 단어장</h1>
+  <form id="login">
+    <label for="password">비밀번호</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button type="submit">단어장 열기</button>
+    <p id="notice" role="status"></p>
+  </form>
+</main>
+<script>
+  const form = document.querySelector('#login');
+  const password = document.querySelector('#password');
+  const button = form.querySelector('button');
+  const notice = document.querySelector('#notice');
+
+  fetch('/api/session', { cache: 'no-store' }).then(response => {
+    if (response.ok) location.replace('/study');
+    if (response.status === 503) notice.textContent = '배포 환경에 비밀번호 설정이 필요합니다.';
+  }).catch(() => {});
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    notice.textContent = '';
+    try {
+      const response = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: password.value })
+      });
+      if (response.ok) {
+        location.replace('/study');
+        return;
+      }
+      notice.textContent = response.status === 401 ? '비밀번호를 다시 확인해 주세요.' : '로그인할 수 없습니다. 잠시 후 다시 시도해 주세요.';
+    } catch {
+      notice.textContent = '연결이 끊겼습니다. 잠시 후 다시 시도해 주세요.';
+    }
+    button.disabled = false;
+    password.focus();
+  });
+</script>
+</body>
+</html>
