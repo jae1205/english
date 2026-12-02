@@ -681,10 +681,10 @@ function initApp() {
         escape(word.meanings.join(' · ')) + '</strong>' : '<span class="muted">눌러서 뜻 확인</span>') + '</span></button>';
     return face +
       '<div class="flash-nav">' +
-      button('이전', 'flash-move', 'data-index="-1"' + (cards.position === 0 ? ' disabled' : '')) +
+      button('이전', 'flash-move', 'aria-keyshortcuts="ArrowLeft" data-index="-1"' + (cards.position === 0 ? ' disabled' : '')) +
       button(cards.revealed ? '다시 가리기' : '뜻 확인', 'flash-check',
         'aria-controls="flash-detail" aria-expanded="' + cards.revealed + '"') +
-      button('다음', 'flash-move', 'data-index="1"' + (cards.position === count - 1 ? ' disabled' : '')) + '</div>' +
+      button('다음', 'flash-move', 'aria-keyshortcuts="ArrowRight" data-index="1"' + (cards.position === count - 1 ? ' disabled' : '')) + '</div>' +
       '<div class="actions">' + (cards.done.size < SET ? button('암기 완료', 'flash-complete', '', true) : '') +
       (memorized ? button('다시 복습', 'flash-unmark') : '') + '</div>';
   }
@@ -695,7 +695,7 @@ function initApp() {
     const completed = cards.done.size;
     const saved = availableDrafts(state)[draftKey('immediate', activeSet)];
     return '<div class="flash-layout"><div class="flash-heading">' +
-      title('플래시카드', rangeText(activeSet, activeSet + SET - 1)) + '</div>' +
+      title('플래시카드', rangeText(activeSet, activeSet + SET - 1) + ' · ← → 키로 이동') + '</div>' +
       '<section class="panel flash-panel" aria-label="단어 플래시카드"><div class="toolbar"><h2>빠른 암기</h2>' +
       (ids.length ? '<small aria-live="polite">' + (cards.position + 1) + ' / ' + ids.length + '</small>' : '') +
       '</div>' + (ids.length ? flashcardContent(cards, ids[cards.position], ids.length) :
@@ -717,6 +717,15 @@ function initApp() {
     const control = app.querySelector(selector + ':not(:disabled)') ??
       app.querySelector('.flash-face') ?? app.querySelector('[data-do="flash-filter"][aria-pressed="true"]');
     control?.focus({ preventScroll: true });
+  }
+
+  function moveFlashcard(step) {
+    const cards = flashcards.get(activeSet);
+    const position = cards.position + step;
+    if (position < 0 || position >= visibleFlashIds(cards).length) return;
+    cards.position = position;
+    cards.revealed = false;
+    renderFlashcard('flash-move', step);
   }
 
   function skimScreen() {
@@ -1032,6 +1041,14 @@ function initApp() {
     if (next) show(next);
   });
 
+  document.addEventListener('keydown', e => {
+    if (view !== 'flashcards' || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
+        e.shiftKey || e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    moveFlashcard(e.key === 'ArrowLeft' ? -1 : 1);
+  });
+
   app.addEventListener('click', e => {
     const target = e.target.closest('[data-do]');
     if (!target) return;
@@ -1077,13 +1094,9 @@ function initApp() {
         renderFlashcard(action);
         break;
       }
-      case 'flash-move': {
-        const cards = flashcards.get(activeSet);
-        cards.position = Math.max(0, Math.min(visibleFlashIds(cards).length - 1, cards.position + index));
-        cards.revealed = false;
-        renderFlashcard(action, index);
+      case 'flash-move':
+        moveFlashcard(index);
         break;
-      }
       case 'flash-first': {
         const cards = flashcards.get(activeSet);
         cards.position = 0;

@@ -187,7 +187,7 @@ for (let day = 1; day <= 12; day++) {
 assert.throws(() => core.rcBatch(deck, 13), RangeError);
 
 const storage = new Map();
-const handlers = { app: {}, nav: {} };
+const handlers = { app: {}, nav: {}, document: {} };
 const main = {
   innerHTML: '',
   querySelector: key => key === '#answered' ? {} : null,
@@ -207,10 +207,18 @@ const action = (name, index) => handlers.app.click({
   target: { closest: () => ({ dataset: { do: name, index } }) }
 });
 const tab = view => handlers.nav.click({ target: { closest: () => ({ dataset: { view } }) } });
+function pressKey(key, options = {}) {
+  const event = { key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...options };
+  handlers.document.keydown(event);
+  return event.defaultPrevented;
+}
 const examIds = () => Array.from(main.innerHTML.matchAll(/data-answer="(\d+)"/g), match => Number(match[1]));
 const examMath = Object.create(Math, { random: { value: () => 0 } });
 const openApp = () => vm.runInNewContext(html.match(/<script>\s*([^]*?)<\/script>/)[1], {
-  document: { querySelector: key => nodes[key], querySelectorAll: () => tabs },
+  document: {
+    querySelector: key => nodes[key], querySelectorAll: () => tabs,
+    addEventListener: (type, handler) => { handlers.document[type] = handler; }
+  },
   localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   Math: examMath,
   window: { scrollTo() {} },
@@ -223,6 +231,7 @@ action('start-study', '301');
 assert.match(main.innerHTML, /301–320번 단어 학습/);
 assert.match(main.innerHTML, /플래시카드 학습/);
 assert.doesNotMatch(main.innerHTML, /회독/);
+assert.equal(pressKey('ArrowRight'), false);
 const flashId = () => Number(main.innerHTML.match(/data-flash-id="(\d+)"/)?.[1]);
 action('start-flashcards');
 assert.deepEqual([...selected], ['learn']);
@@ -233,10 +242,21 @@ assert.match(main.innerHTML, /data-do="flash-complete"[^>]*>암기 완료<\/butt
 assert.match(main.innerHTML, /못 외운 단어만 \(20개\)/);
 assert.doesNotMatch(main.innerHTML, /class="flash-meaning"/);
 assert.match(main.innerHTML, /data-index="-1" disabled/);
+assert.match(main.innerHTML, /← → 키로 이동/);
+assert.equal(pressKey('ArrowLeft'), true);
+assert.equal(pressKey('ArrowRight', { altKey: true }), false);
+assert.equal(pressKey('ArrowRight', { target: { closest: () => ({}) } }), false);
+assert.equal(flashId(), 301);
 action('flash-flip');
 assert.match(main.innerHTML, /aria-expanded="true"/);
 assert.ok(main.innerHTML.includes(words[300].pronunciation));
 assert.match(main.innerHTML, /class="flash-meaning">[^<]+/);
+assert.equal(pressKey('ArrowRight'), true);
+assert.equal(flashId(), 302);
+assert.doesNotMatch(main.innerHTML, /class="flash-meaning"/);
+assert.equal(pressKey('ArrowLeft'), true);
+assert.equal(flashId(), 301);
+action('flash-flip');
 action('flash-check');
 assert.doesNotMatch(main.innerHTML, /class="flash-meaning"/);
 action('flash-check');
@@ -262,10 +282,16 @@ assert.match(main.innerHTML, /data-index="1" aria-pressed="true">못 외운 단�
 action('flash-first');
 assert.equal(flashId(), 302);
 assert.match(main.innerHTML, /1 \/ 18/);
+pressKey('ArrowRight');
+assert.equal(flashId(), 304);
+pressKey('ArrowLeft');
+assert.equal(flashId(), 302);
 action('flash-complete');
 assert.equal(flashId(), 304);
 assert.match(main.innerHTML, /1 \/ 17/);
 for (let i = 0; i < 16; i++) action('flash-move', '1');
+assert.equal(flashId(), 320);
+pressKey('ArrowRight');
 assert.equal(flashId(), 320);
 action('flash-complete');
 assert.equal(flashId(), 304);
@@ -380,5 +406,5 @@ assert.deepEqual(saved.marked, [1, 300]);
 assert.deepEqual(saved.draft.ids, sheetIds);
 assert.deepEqual(saved.draft.answers, {});
 assert.equal(saved.paused.cumulative.answers[201], '복습 답');
-console.log('PASS: single-card flipping, navigation and progress, individual meanings, quizzes and legacy progress.');
+console.log('PASS: flashcard buttons and arrow keys, flashcard progress, individual meanings, quizzes and legacy progress.');
 
