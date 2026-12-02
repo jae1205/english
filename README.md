@@ -7,6 +7,9 @@ Python 3으로 단어 데이터와 학습 페이지를 다시 생성하고, Node
 ```sh
 python build.py
 node verify-flow.cjs
+node verify-sync.cjs
 ```
 
-Vercel에서는 `public/index.html`이 비밀번호 입력 화면이고, `/study`는 인증된 브라우저에 학습 페이지를 제공합니다. 배포에는 기존 `APP_PASSWORD`와 선택 설정인 `APP_AUTH_SECRET`을 사용합니다. 학습 기록은 브라우저에 저장하며 단어장의 내보내기 메뉴에서 JSON으로 옮길 수 있습니다.
+Vercel에서는 `public/index.html`이 비밀번호 입력 화면이고, `/study`는 인증된 브라우저에 학습 페이지를 제공합니다. 배포에는 기존 `APP_PASSWORD`와 선택 설정인 `APP_AUTH_SECRET`을 사용합니다.
+
+같은 단어장에 로그인한 기기는 `/api/progress`를 통해 학습 기록을 동기화합니다. Vercel에 `KV_REST_API_URL`과 `KV_REST_API_TOKEN` 또는 `UPSTASH_REDIS_REST_URL`과 `UPSTASH_REDIS_REST_TOKEN`이 필요합니다. 브라우저에도 기록을 저장하며 기존 로컬 서버에서 공부한 기록은 내보내기 메뉴에서 JSON으로 옮길 수 있습니다.

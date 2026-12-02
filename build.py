@@ -90,6 +90,7 @@ data = json.dumps(deck, ensure_ascii=False, indent=2)
 (ROOT / 'TOEIC650-vocabulary.json').write_text(data + '\n', encoding='utf-8')
 inline = json.dumps(deck, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
 template = (ROOT / 'app-template.html').read_text(encoding='utf-8')
+template = template.replace('<html lang="ko">', '<html lang="ko" data-progress-sync>', 1)
 script = (ROOT / 'app.js').read_text(encoding='utf-8')
 assert template.count('INSERT_DATA') == template.count('INSERT_SCRIPT') == 1
 (ROOT / 'study' / 'index.html').write_text(

@@ -197,7 +197,7 @@ const nav = {
   addEventListener: (type, handler) => { handlers.nav[type] = handler; }
 };
 const selected = new Set();
-const tabs = ['learn', 'review', 'words', 'history', 'export'].map(view => ({
+const tabs = ['learn', 'flash-pick', 'review', 'words', 'history', 'export'].map(view => ({
   dataset: { view },
   setAttribute: () => { selected.add(view); },
   removeAttribute: () => { selected.delete(view); }
@@ -225,7 +225,7 @@ const openApp = () => vm.runInNewContext(html.match(/<script>\s*([^]*?)<\/script
   confirm: () => true
 });
 openApp();
-assert.match(html, /data-view="learn">오늘 학습<\/button>\s*<button data-view="review">복습<\/button>/);
+assert.match(html, /data-view="learn">오늘 학습<\/button>\s*<button data-view="flash-pick">플래시카드<\/button>\s*<button data-view="review">복습<\/button>/);
 assert.match(main.innerHTML, /301–320번 학습 시작/);
 action('start-study', '301');
 assert.match(main.innerHTML, /301–320번 단어 학습/);
@@ -306,8 +306,8 @@ assert.match(main.innerHTML, /암기 완료 20 \/ 20개/);
 assert.match(main.innerHTML, /20문항 암기 직후 시험/);
 action('flash-filter', '0');
 assert.equal(flashId(), 301);
-assert.equal(storage.size, 0);
-action('back-to-study');
+assert.equal(core.verifyState(JSON.parse(storage.get('toeic650.study.v2'))).cardSets[301].done.length, 20);
+action('back-from-flash');
 assert.match(main.innerHTML, /플래시카드 이어가기/);
 assert.match(main.innerHTML, /단어 · 발음<\/span><span>핵심 뜻 · 품사<\/span><span>연상 표현/);
 action('toggle-expressions');
@@ -406,5 +406,23 @@ assert.deepEqual(saved.marked, [1, 300]);
 assert.deepEqual(saved.draft.ids, sheetIds);
 assert.deepEqual(saved.draft.answers, {});
 assert.equal(saved.paused.cumulative.answers[201], '복습 답');
+tab('flash-pick');
+assert.match(main.innerHTML, /301–320번/);
+handlers.app.change({ target: { matches: () => false, id: 'flash-day', value: '12' } });
+assert.match(main.innerHTML, /1181–1200번/);
+assert.doesNotMatch(main.innerHTML, /301–320번/);
+action('pick-flashcards', '1181');
+assert.equal(flashId(), 1181);
+assert.deepEqual([...selected], ['flash-pick']);
+action('flash-complete');
+assert.equal(flashId(), 1182);
+action('back-from-flash');
+assert.match(main.innerHTML, /1181–1200번<\/b><small>암기 1 \/ 20개/);
+openApp();
+tab('flash-pick');
+handlers.app.change({ target: { matches: () => false, id: 'flash-day', value: '12' } });
+action('pick-flashcards', '1181');
+assert.equal(flashId(), 1182);
+assert.match(main.innerHTML, /암기 완료 1 \/ 20개/);
 console.log('PASS: flashcard buttons and arrow keys, flashcard progress, individual meanings, quizzes and legacy progress.');
 

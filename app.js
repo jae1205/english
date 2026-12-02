@@ -21,7 +21,11 @@ const rangeText = (first, last) => first === last ? idText(first) + '번' : span
 const setStarts = Array.from({ length: TOTAL / SET }, (_, i) => i * SET + 1);
 const isSetStart = id => Number.isInteger(id) && id > 0 && id <= TOTAL && (id - 1) % SET === 0;
 const setIds = first => idsBetween(first, first + SET - 1);
-const freshState = () => ({ schemaVersion: VERSION, revision: 0, marked: [], attempts: [], draft: null, paused: {} });
+const dayStarts = day => setStarts.slice((day - 1) * DAILY / SET, day * DAILY / SET);
+const emptyCards = () => ({ position: 0, remainingOnly: false, done: [] });
+const freshState = () => ({
+  schemaVersion: VERSION, revision: 0, marked: [], attempts: [], draft: null, paused: {}, cardSets: {}
+});
 
 function draftKey(kind, first) {
   return kind === 'immediate' ? kind + ':' + first : kind;
@@ -191,7 +195,7 @@ function retainOriginalProgress(state) {
   })).filter(attempt => attempt.items.length);
   const paused = Object.fromEntries(Object.entries(state.paused)
     .map(([key, draft]) => [key, trimDraft(draft)]).filter(([, draft]) => draft));
-  return { ...state, marked: state.marked.filter(original), attempts, paused,
+  return { ...state, marked: state.marked.filter(original), attempts, paused, cardSets: {},
     draft: state.draft && trimDraft(state.draft) };
 }
 
@@ -254,8 +258,19 @@ function verifyState(input) {
     if (key !== keyForDraft(checked) || (draft && key === keyForDraft(draft))) fail();
     return [key, checked];
   }));
+  const cardSets = input.cardSets === undefined ? {} : input.cardSets;
+  if (!cardSets || typeof cardSets !== 'object' || Array.isArray(cardSets)) fail();
+  const cards = Object.fromEntries(Object.entries(cardSets).map(([key, set]) => {
+    const first = Number(key);
+    if (!isSetStart(first) || key !== String(first) || !set || typeof set.remainingOnly !== 'boolean' ||
+        !Array.isArray(set.done) || new Set(set.done).size !== set.done.length ||
+        set.done.some(id => !Number.isInteger(id) || id < first || id >= first + SET)) fail();
+    const count = set.remainingOnly ? SET - set.done.length : SET;
+    if (!Number.isInteger(set.position) || set.position < 0 || set.position >= Math.max(1, count)) fail();
+    return [key, { position: set.position, remainingOnly: set.remainingOnly, done: set.done }];
+  }));
   const state = { schemaVersion: VERSION, revision: Number.isSafeInteger(input.revision) ? input.revision : 0,
-    attempts: input.attempts, marked: [...new Set(input.marked)], draft, paused: drafts };
+    attempts: input.attempts, marked: [...new Set(input.marked)], draft, paused: drafts, cardSets: cards };
   return input.schemaVersion === 1 ? retainOriginalProgress(state) : state;
 }
 
@@ -276,6 +291,8 @@ function initApp() {
   const words = deck.words;
   const app = document.querySelector('#app');
   const banner = document.querySelector('#banner');
+  const cloudEnabled = document.documentElement?.hasAttribute('data-progress-sync') ?? false;
+  const syncPanel = document.querySelector('#sync-status');
   const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
   ));
@@ -296,7 +313,9 @@ function initApp() {
   let resultFilter = 'all';
   let activeSet = null;
   let selectedStudyDay = null;
-  const flashcards = new Map();
+  let selectedFlashDay = null;
+  let flashReturn = 'study';
+  let cardRevealed = false;
   let hidden = false;
   const revealedMeanings = new Set();
   let expressionsVisible = true;
@@ -307,10 +326,40 @@ function initApp() {
   let state = freshState();
   let canPersist = true;
   let readError = false;
+  let cloudVersion = null;
+  let cloudPending = false;
+  let cloudBusy = false;
+  let cloudConflict = null;
+  const writerId = () => globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random();
   const storedStudy = () => localStorage.getItem(STORAGE) ?? localStorage.getItem(LEGACY_STORAGE);
+  const hasProgress = record => record.attempts.length || record.marked.length || record.draft ||
+    Object.keys(record.paused).length || Object.keys(record.cardSets).length;
+
+  function restoreStored(input) {
+    state = { ...verifyState(input), writer: input.writer };
+    if (!cloudEnabled) return;
+    const sync = input.cloudSync;
+    cloudVersion = Number.isSafeInteger(sync?.version) && sync.version >= 0 ? sync.version : null;
+    cloudPending = sync?.pending === true || (cloudVersion === null && Boolean(hasProgress(state)));
+    cloudConflict = null;
+  }
+
+  function writeLocal(record, pending) {
+    const local = cloudEnabled ? { ...record, cloudSync: { version: cloudVersion, pending } } : record;
+    localStorage.setItem(STORAGE, JSON.stringify(local));
+  }
+
+  function storedChange() {
+    if (!canPersist || readError) return null;
+    const raw = localStorage.getItem(STORAGE);
+    if (!raw) return null;
+    const stored = JSON.parse(raw);
+    return stored.revision !== state.revision || stored.writer !== state.writer ? stored : null;
+  }
+
   try {
     const stored = storedStudy();
-    if (stored) state = verifyState(JSON.parse(stored));
+    if (stored) restoreStored(JSON.parse(stored));
   } catch {
     try { readError = Boolean(storedStudy()); } catch { canPersist = false; }
     if (readError) banner.textContent = '저장된 기록을 읽지 못했습니다. 내보내기 메뉴에서 JSON 백업을 불러올 수 있습니다.';
@@ -325,18 +374,16 @@ function initApp() {
     }
     if (canPersist) {
       try {
-        const stored = localStorage.getItem(STORAGE);
-        if (!replace && stored) {
-          const previous = JSON.parse(stored);
-          if (previous.revision !== state.revision || previous.writer !== state.writer) {
-            state = { ...verifyState(previous), writer: previous.writer };
-            show('learn');
-            banner.textContent = '다른 탭에서 기록이 갱신되어 최신 기록을 열었습니다.';
-            return false;
-          }
+        const previous = !replace && storedChange();
+        if (previous) {
+          restoreStored(previous);
+          show('learn');
+          banner.textContent = '다른 탭에서 기록이 갱신되어 최신 기록을 열었습니다.';
+          if (cloudEnabled) void syncProgress();
+          return false;
         }
-        candidate.writer = globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random();
-        localStorage.setItem(STORAGE, JSON.stringify(candidate));
+        candidate.writer = writerId();
+        writeLocal(candidate, cloudEnabled);
         readError = false;
       } catch {
         canPersist = false;
@@ -344,13 +391,120 @@ function initApp() {
       }
     }
     state = candidate;
+    if (cloudEnabled) {
+      cloudPending = true;
+      void syncProgress();
+    }
     return true;
   }
 
-  // Retain the storage version token so two tabs cannot silently replace one another's updates.
-  if (canPersist && !readError) {
-    const stored = localStorage.getItem(STORAGE);
-    if (stored) state.writer = JSON.parse(stored).writer;
+  function syncMessage(message) {
+    syncPanel.innerHTML = '<span>' + escape(message) + '</span>' + (cloudConflict ?
+      button('클라우드 기록 불러오기', 'sync-use-cloud') + button('이 기기 기록 저장', 'sync-use-device') : '');
+  }
+
+  function refreshSyncedView() {
+    cardRevealed = false;
+    if (view === 'result' || (view === 'quiz' && !state.draft)) show('learn', false);
+    else render();
+  }
+
+  function readOtherTab() {
+    const previous = storedChange();
+    if (!previous) return false;
+    restoreStored(previous);
+    refreshSyncedView();
+    return true;
+  }
+
+  function persistCloudState() {
+    if (!canPersist) return;
+    try {
+      writeLocal(state, cloudPending);
+    } catch {
+      canPersist = false;
+      banner.textContent = '기기 저장에 실패했습니다. 클라우드 저장 상태를 확인해 주세요.';
+    }
+  }
+
+  function applyCloud(snapshot) {
+    cloudVersion = snapshot.version;
+    cloudPending = false;
+    cloudConflict = null;
+    if (snapshot.state) {
+      state = { ...snapshot.state, revision: state.revision + 1, writer: writerId() };
+      refreshSyncedView();
+    }
+    persistCloudState();
+  }
+
+  async function cloudRequest(payload) {
+    const response = await fetch('/api/progress', payload ? {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store'
+    } : { cache: 'no-store' });
+    if (response.status === 401) throw new Error('다시 로그인하면 기기 간 동기화를 이어갈 수 있습니다.');
+    if (response.status === 503) throw new Error('클라우드 저장소를 연결해야 합니다. 기록은 이 기기에 저장합니다.');
+    if (!response.ok && response.status !== 409) throw new Error('동기화를 다시 시도합니다. 기록은 이 기기에 저장합니다.');
+    const snapshot = await response.json();
+    if (!Number.isSafeInteger(snapshot.version) || snapshot.version < 0) throw new Error('잘못된 동기화 응답입니다.');
+    if (snapshot.state) snapshot.state = verifyState(snapshot.state);
+    return { ...snapshot, conflict: response.status === 409 };
+  }
+
+  function setCloudConflict(snapshot) {
+    cloudConflict = snapshot;
+    syncMessage('이 기기와 클라우드에 다른 진행 기록이 있습니다. 선택하기 전까지 두 기록을 보존합니다.');
+  }
+
+  function sameProgress(left, right) {
+    if (!right) return false;
+    return JSON.stringify(verifyState({ ...left, revision: 0 })) ===
+      JSON.stringify(verifyState({ ...right, revision: 0 }));
+  }
+
+  async function syncProgress() {
+    if (!cloudEnabled || cloudBusy || cloudConflict || readError) return;
+    cloudBusy = true;
+    try {
+      readOtherTab();
+      if (cloudVersion === null || !cloudPending) {
+        if (cloudVersion === null) syncMessage('학습 기록 확인 중…');
+        const snapshot = await cloudRequest();
+        readOtherTab();
+        if (snapshot.version === 0 && hasProgress(state)) cloudPending = true;
+        if (cloudPending && snapshot.version > 0 && snapshot.version !== cloudVersion) {
+          if (!sameProgress(state, snapshot.state)) {
+            setCloudConflict(snapshot);
+            return;
+          }
+          cloudPending = false;
+        }
+        if (!cloudPending && snapshot.version !== cloudVersion) applyCloud(snapshot);
+        else cloudVersion = snapshot.version;
+      }
+      while (cloudPending) {
+        const pending = state;
+        syncMessage('클라우드에 저장 중…');
+        const snapshot = await cloudRequest({ version: cloudVersion, state: verifyState(pending) });
+        if (readOtherTab()) return;
+        if (snapshot.conflict && snapshot.version === 0) {
+          cloudVersion = 0;
+          continue;
+        }
+        if (snapshot.conflict && !sameProgress(pending, snapshot.state)) {
+          setCloudConflict(snapshot);
+          return;
+        }
+        cloudVersion = snapshot.version;
+        cloudPending = state !== pending;
+        persistCloudState();
+      }
+      syncMessage('클라우드 저장 완료');
+    } catch (error) {
+      syncMessage(error instanceof TypeError ? '연결을 확인하고 다시 동기화합니다.' : error.message);
+    } finally {
+      cloudBusy = false;
+    }
   }
 
   function show(next, focus = true) {
@@ -365,7 +519,8 @@ function initApp() {
   function render() {
     const kind = view === 'quiz' ? state.draft?.kind : state.attempts[currentResult]?.kind;
     let section = view;
-    if (view === 'study' || view === 'flashcards') section = 'learn';
+    if (view === 'study') section = 'learn';
+    if (view === 'flashcards') section = flashReturn === 'flash-pick' ? 'flash-pick' : 'learn';
     if (view === 'skim' || view === 'weak') section = 'review';
     if (view === 'quiz' || view === 'result') section = kind === 'immediate' ? 'learn' : 'review';
     for (const node of document.querySelectorAll('nav [data-view]')) {
@@ -373,6 +528,7 @@ function initApp() {
       else node.removeAttribute('aria-current');
     }
     const screens = { learn: dashboard, review: reviewScreen, study: studyScreen, flashcards: flashcardScreen,
+      'flash-pick': flashPickerScreen,
       skim: skimScreen, quiz: quizScreen, result: resultScreen, words: wordScreen, weak: weakScreen,
       history: historyScreen, export: exportScreen };
     app.innerHTML = screens[view]();
@@ -388,7 +544,6 @@ function initApp() {
     const action = plan.recommended ? button(rangeText(plan.recommended, plan.recommended + SET - 1) +
       ' 학습 시작', 'start-study', 'data-index="' + plan.recommended + '"', true) : '';
     const chosenDay = selectedStudyDay ?? plan.day;
-    const dayStarts = day => setStarts.slice((day - 1) * DAILY / SET, day * DAILY / SET);
     const drafts = availableDrafts(state);
     const days = idsBetween(1, TOTAL / DAILY).map(day => {
       const complete = dayStarts(day).filter(id => progress.learnedIds.has(id)).length;
@@ -461,40 +616,60 @@ function initApp() {
     const setNumber = 1 + Math.floor(((activeSet - 1) % DAILY) / SET);
     const saved = availableDrafts(state)[draftKey('immediate', activeSet)];
     return title(spanText(activeSet, hi) + '번 단어 학습', day + '일차 · ' + setNumber + ' / 5세트') +
-      '<div class="actions">' + button(flashcards.has(activeSet) ? '플래시카드 이어가기' : '플래시카드 학습',
+      '<div class="actions">' + button(state.cardSets[activeSet] ? '플래시카드 이어가기' : '플래시카드 학습',
         'start-flashcards', '', true) + '</div>' +
       '<section class="panel skim-panel">' + skimControls('단어 20개', true) +
       skimList(words.slice(activeSet - 1, hi), true) +
       '<div class="actions">' + button(saved ? '20문항 시험 이어 풀기' : '20문항 암기 직후 시험', 'start-immediate', '', true) + '</div></section>';
   }
 
+  function flashPickerScreen() {
+    const day = selectedFlashDay ?? todayPlan(state, dateAt()).day;
+    const options = idsBetween(1, TOTAL / DAILY).map(n => '<option value="' + n + '"' +
+      (n === day ? ' selected' : '') + '>' + n + '일차 · ' + spanText((n - 1) * DAILY + 1, n * DAILY) +
+      '번</option>').join('');
+    const sets = dayStarts(day).map(first => {
+      const count = state.cardSets[first]?.done.length ?? 0;
+      return '<button type="button" class="day" data-do="pick-flashcards" data-index="' + first + '"><b>' +
+        rangeText(first, first + SET - 1) + '</b><small>암기 ' + count + ' / ' + SET + '개</small></button>';
+    }).join('');
+    return title('플래시카드', '원하는 범위를 선택해 20단어씩 학습하세요.') +
+      '<section class="panel"><div class="toolbar"><label for="flash-day">학습 범위</label>' +
+      '<select id="flash-day" class="input">' + options + '</select></div><div class="days study-sets">' +
+      sets + '</div></section>';
+  }
+
+  function currentCards() {
+    return state.cardSets[activeSet] ?? emptyCards();
+  }
+
   function visibleFlashIds(cards) {
     const ids = setIds(activeSet);
-    return cards.remainingOnly ? ids.filter(id => !cards.done.has(id)) : ids;
+    return cards.remainingOnly ? ids.filter(id => !cards.done.includes(id)) : ids;
   }
 
   function flashcardContent(cards, id, count) {
     const word = words[id - 1];
-    const memorized = cards.done.has(word.id);
+    const memorized = cards.done.includes(word.id);
     const face = '<button type="button" class="flash-face" data-do="flash-flip" data-flash-id="' + word.id +
-      '" aria-controls="flash-detail" aria-expanded="' + cards.revealed + '"><strong class="english flash-word">' +
-      escape(word.word) + '</strong><span id="flash-detail" class="flash-detail">' + (cards.revealed ?
+      '" aria-controls="flash-detail" aria-expanded="' + cardRevealed + '"><strong class="english flash-word">' +
+      escape(word.word) + '</strong><span id="flash-detail" class="flash-detail">' + (cardRevealed ?
         '<span class="muted">' + escape(word.pronunciation) + '</span><strong class="flash-meaning">' +
         escape(word.meanings.join(' · ')) + '</strong>' : '<span class="muted">눌러서 뜻 확인</span>') + '</span></button>';
     return face +
       '<div class="flash-nav">' +
       button('이전', 'flash-move', 'aria-keyshortcuts="ArrowLeft" data-index="-1"' + (cards.position === 0 ? ' disabled' : '')) +
-      button(cards.revealed ? '다시 가리기' : '뜻 확인', 'flash-check',
-        'aria-controls="flash-detail" aria-expanded="' + cards.revealed + '"') +
+      button(cardRevealed ? '다시 가리기' : '뜻 확인', 'flash-check',
+        'aria-controls="flash-detail" aria-expanded="' + cardRevealed + '"') +
       button('다음', 'flash-move', 'aria-keyshortcuts="ArrowRight" data-index="1"' + (cards.position === count - 1 ? ' disabled' : '')) + '</div>' +
-      '<div class="actions">' + (cards.done.size < SET ? button('암기 완료', 'flash-complete', '', true) : '') +
+      '<div class="actions">' + (cards.done.length < SET ? button('암기 완료', 'flash-complete', '', true) : '') +
       (memorized ? button('다시 복습', 'flash-unmark') : '') + '</div>';
   }
 
   function flashcardScreen() {
-    const cards = flashcards.get(activeSet);
+    const cards = currentCards();
     const ids = visibleFlashIds(cards);
-    const completed = cards.done.size;
+    const completed = cards.done.length;
     const saved = availableDrafts(state)[draftKey('immediate', activeSet)];
     return '<div class="flash-layout"><div class="flash-heading">' +
       title('플래시카드', rangeText(activeSet, activeSet + SET - 1) + ' · ← → 키로 이동') + '</div>' +
@@ -510,7 +685,8 @@ function initApp() {
         'data-index="1" aria-pressed="' + cards.remainingOnly + '"') + '</div>' +
       '<div class="actions">' + button(saved ? '20문항 시험 이어 풀기' : '20문항 암기 직후 시험', 'start-immediate', '', completed === SET) +
       button('처음으로', 'flash-first', cards.position === 0 ? 'disabled' : '') +
-      button('단어 목록으로', 'back-to-study') + '</div></section></div>';
+      button(flashReturn === 'flash-pick' ? '세트 목록으로' : '단어 목록으로', 'back-from-flash') +
+      '</div></section></div>';
   }
 
   function renderFlashcard(action, index) {
@@ -522,12 +698,25 @@ function initApp() {
   }
 
   function moveFlashcard(step) {
-    const cards = flashcards.get(activeSet);
+    const cards = currentCards();
     const position = cards.position + step;
     if (position < 0 || position >= visibleFlashIds(cards).length) return;
-    cards.position = position;
-    cards.revealed = false;
-    renderFlashcard('flash-move', step);
+    saveCards({ ...cards, position }, 'flash-move', step);
+  }
+
+  function saveCards(cards, action, index) {
+    if (!save({ ...state, cardSets: { ...state.cardSets, [activeSet]: cards } })) return false;
+    cardRevealed = false;
+    renderFlashcard(action, index);
+    return true;
+  }
+
+  function openFlashcards(first, origin) {
+    if (!isSetStart(first)) return;
+    activeSet = first;
+    flashReturn = origin;
+    cardRevealed = false;
+    show('flashcards');
   }
 
   function skimScreen() {
@@ -812,6 +1001,10 @@ function initApp() {
       wordScope = target.value;
       page = 0;
       app.querySelector('#word-list').innerHTML = wordList();
+    } else if (target.id === 'flash-day') {
+      selectedFlashDay = Number(target.value);
+      render();
+      app.querySelector('#flash-day')?.focus();
     } else if (target.id === 'skim-range') {
       skimPage = Number(target.value);
       render();
@@ -881,18 +1074,16 @@ function initApp() {
         }
         break;
       case 'start-flashcards':
-        if (isSetStart(activeSet)) {
-          if (!flashcards.has(activeSet)) {
-            flashcards.set(activeSet, { position: 0, revealed: false, remainingOnly: false, done: new Set() });
-          }
-          show('flashcards');
-        }
+        openFlashcards(activeSet, 'study');
         break;
+      case 'pick-flashcards':
+        openFlashcards(index, 'flash-pick');
+        break;
+      case 'back-from-flash': show(flashReturn); break;
       case 'back-to-study': show('study'); break;
       case 'flash-flip':
       case 'flash-check': {
-        const cards = flashcards.get(activeSet);
-        cards.revealed = !cards.revealed;
+        cardRevealed = !cardRevealed;
         renderFlashcard(action);
         break;
       }
@@ -900,41 +1091,37 @@ function initApp() {
         moveFlashcard(index);
         break;
       case 'flash-first': {
-        const cards = flashcards.get(activeSet);
-        cards.position = 0;
-        cards.revealed = false;
-        renderFlashcard(action);
-        app.querySelector('.flash-face')?.scrollIntoView({ block: 'nearest' });
+        if (saveCards({ ...currentCards(), position: 0 }, action)) {
+          app.querySelector('.flash-face')?.scrollIntoView({ block: 'nearest' });
+        }
         break;
       }
       case 'flash-filter': {
-        const cards = flashcards.get(activeSet);
+        const cards = currentCards();
         if (cards.remainingOnly === (index === 1)) break;
         const current = visibleFlashIds(cards)[cards.position];
-        cards.remainingOnly = index === 1;
-        cards.position = Math.max(0, visibleFlashIds(cards).indexOf(current));
-        cards.revealed = false;
-        renderFlashcard(action, index);
+        const next = { ...cards, remainingOnly: index === 1 };
+        next.position = Math.max(0, visibleFlashIds(next).indexOf(current));
+        saveCards(next, action, index);
         break;
       }
       case 'flash-complete': {
-        const cards = flashcards.get(activeSet);
+        const cards = currentCards();
         const ids = visibleFlashIds(cards);
         const current = ids[cards.position];
         if (current === undefined) break;
-        cards.done.add(current);
+        const next = { ...cards, done: [...new Set([...cards.done, current])] };
         if (cards.remainingOnly) {
-          if (cards.position >= ids.length - 1) cards.position = 0;
-        } else if (cards.position < SET - 1) cards.position++;
-        else if (cards.done.size < SET) cards.position = setIds(activeSet).find(id => !cards.done.has(id)) - activeSet;
-        cards.revealed = false;
-        renderFlashcard(action);
+          if (cards.position >= ids.length - 1) next.position = 0;
+        } else if (cards.position < SET - 1) next.position++;
+        else if (next.done.length < SET) next.position = setIds(activeSet).find(id => !next.done.includes(id)) - activeSet;
+        saveCards(next, action);
         break;
       }
       case 'flash-unmark': {
-        const cards = flashcards.get(activeSet);
-        cards.done.delete(activeSet + cards.position);
-        renderFlashcard('flash-complete');
+        const cards = currentCards();
+        const current = visibleFlashIds(cards)[cards.position];
+        saveCards({ ...cards, done: cards.done.filter(id => id !== current) }, 'flash-complete');
         break;
       }
       case 'toggle-gloss':
@@ -1014,5 +1201,26 @@ function initApp() {
   });
 
   render();
+  if (cloudEnabled) {
+    syncPanel.hidden = false;
+    syncPanel.addEventListener('click', e => {
+      const action = e.target.closest('[data-do]')?.dataset.do;
+      if (!cloudConflict || !['sync-use-cloud', 'sync-use-device'].includes(action)) return;
+      const useCloud = action === 'sync-use-cloud';
+      const backup = useCloud ? verifyState(state) : cloudConflict.state;
+      if (backup) download('TOEIC650-sync-backup-' + dateAt() + '.json', backup);
+      if (useCloud) applyCloud(cloudConflict);
+      else {
+        cloudVersion = cloudConflict.version;
+        cloudConflict = null;
+        persistCloudState();
+      }
+      void syncProgress();
+    });
+    window.addEventListener('focus', syncProgress);
+    window.addEventListener('online', syncProgress);
+    setInterval(() => { if (!document.hidden) void syncProgress(); }, 30000);
+    void syncProgress();
+  }
 }
 
