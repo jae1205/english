@@ -691,7 +691,7 @@ function initApp() {
       '<div class="flash-nav">' +
       button('이전', 'flash-move', 'aria-keyshortcuts="ArrowLeft" data-index="-1"' + (cards.position === 0 ? ' disabled' : '')) +
       button(cardRevealed ? '다시 가리기' : '뜻 확인', 'flash-check',
-        'aria-controls="flash-detail" aria-expanded="' + cardRevealed + '"') +
+        'aria-keyshortcuts="Space" aria-controls="flash-detail" aria-expanded="' + cardRevealed + '"') +
       button('다음', 'flash-move', 'aria-keyshortcuts="ArrowRight" data-index="1"' + (cards.position === count - 1 ? ' disabled' : '')) + '</div>' +
       '<div class="actions">' + (cards.done.length < SET ? button('암기 완료', 'flash-complete', '', true) : '') +
       (memorized ? button('다시 복습', 'flash-unmark') : '') + '</div>';
@@ -703,7 +703,7 @@ function initApp() {
     const completed = cards.done.length;
     const saved = availableDrafts(state)[draftKey('immediate', activeSet)];
     return '<div class="flash-layout"><div class="flash-heading">' +
-      title('플래시카드', rangeText(activeSet, activeSet + SET - 1) + ' · ← → 키로 이동') + '</div>' +
+      title('플래시카드', rangeText(activeSet, activeSet + SET - 1) + ' · ← → 키로 이동 · 스페이스바로 뜻 확인·가리기') + '</div>' +
       '<section class="panel flash-panel" aria-label="단어 플래시카드"><div class="toolbar"><h2>빠른 암기</h2>' +
       (ids.length ? '<small aria-live="polite">' + (cards.position + 1) + ' / ' + ids.length + '</small>' : '') +
       '</div>' + (ids.length ? flashcardContent(cards, ids[cards.position], ids.length) :
@@ -733,6 +733,11 @@ function initApp() {
     const position = cards.position + step;
     if (position < 0 || position >= visibleFlashIds(cards).length) return;
     saveCards({ ...cards, position }, 'flash-move', step);
+  }
+
+  function toggleFlashcard(action) {
+    cardRevealed = !cardRevealed;
+    renderFlashcard(action);
   }
 
   function saveCards(cards, action, index) {
@@ -1072,6 +1077,12 @@ function initApp() {
   document.addEventListener('keydown', e => {
     if (view !== 'flashcards' || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
         e.shiftKey || e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (e.key === ' ') {
+      if (e.target?.closest?.('nav, a[href]') || !visibleFlashIds(currentCards()).length) return;
+      e.preventDefault();
+      if (!e.repeat) toggleFlashcard('flash-flip');
+      return;
+    }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     moveFlashcard(e.key === 'ArrowLeft' ? -1 : 1);
@@ -1115,11 +1126,9 @@ function initApp() {
       case 'back-from-flash': show(flashReturn); break;
       case 'back-to-study': show('study'); break;
       case 'flash-flip':
-      case 'flash-check': {
-        cardRevealed = !cardRevealed;
-        renderFlashcard(action);
+      case 'flash-check':
+        toggleFlashcard(action);
         break;
-      }
       case 'flash-move':
         moveFlashcard(index);
         break;
