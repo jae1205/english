@@ -12,6 +12,7 @@ const script = cloudHtml.match(/<script>\s*([^]*?)<\/script>/)[1];
 const vocabulary = cloudHtml.match(/<script id="vocabulary" type="application\/json">([^]*?)<\/script>/)[1];
 const storageKey = 'toeic650.study.v2';
 let redisValue = null;
+let storageUnavailable = false;
 
 async function request(options = {}, cookie = '') {
   const res = {
@@ -78,6 +79,7 @@ async function run() {
   process.env.UPSTASH_REDIS_REST_URL = 'https://test.invalid';
   process.env.UPSTASH_REDIS_REST_TOKEN = 'local-test-token';
   global.fetch = async (_, options) => {
+    if (storageUnavailable) return { ok: false };
     const command = JSON.parse(options.body);
     let result;
     if (command[0] === 'GET') result = redisValue;
@@ -132,6 +134,19 @@ async function run() {
   assert.match(desktop.status.innerHTML, /두 기록을 보존/);
   assert.equal(desktop.cached().cardSets[301].position, 0);
   assert.equal(JSON.parse(redisValue).state.cardSets[301].position, 3);
+
+  storageUnavailable = true;
+  phone.action('flash-complete');
+  await turn();
+  assert.equal(phone.status.hidden, true);
+  assert.equal(phone.status.innerHTML, '');
+  assert.equal(phone.cached().cloudSync.pending, true);
+  assert.equal(phone.cached().cardSets[301].position, 4);
+  storageUnavailable = false;
+  await phone.focus();
+  assert.match(phone.status.innerHTML, /클라우드 저장 완료/);
+  assert.equal(JSON.parse(redisValue).state.cardSets[301].position, 4);
+  assert.equal(phone.cached().cloudSync.pending, false);
   console.log('PASS: cloud authorization, local record upload, two-device resume, and safe concurrent writes.');
 }
 

@@ -399,8 +399,9 @@ function initApp() {
   }
 
   function syncMessage(message) {
-    syncPanel.innerHTML = '<span>' + escape(message) + '</span>' + (cloudConflict ?
-      button('클라우드 기록 불러오기', 'sync-use-cloud') + button('이 기기 기록 저장', 'sync-use-device') : '');
+    syncPanel.hidden = !message;
+    syncPanel.innerHTML = message ? '<span>' + escape(message) + '</span>' + (cloudConflict ?
+      button('클라우드 기록 불러오기', 'sync-use-cloud') + button('이 기기 기록 저장', 'sync-use-device') : '') : '';
   }
 
   function refreshSyncedView() {
@@ -442,9 +443,7 @@ function initApp() {
     const response = await fetch('/api/progress', payload ? {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store'
     } : { cache: 'no-store' });
-    if (response.status === 401) throw new Error('다시 로그인하면 기기 간 동기화를 이어갈 수 있습니다.');
-    if (response.status === 503) throw new Error('클라우드 저장소를 연결해야 합니다. 기록은 이 기기에 저장합니다.');
-    if (!response.ok && response.status !== 409) throw new Error('동기화를 다시 시도합니다. 기록은 이 기기에 저장합니다.');
+    if (!response.ok && response.status !== 409) throw new Error('Study sync failed', { cause: response.status });
     const snapshot = await response.json();
     if (!Number.isSafeInteger(snapshot.version) || snapshot.version < 0) throw new Error('잘못된 동기화 응답입니다.');
     if (snapshot.state) snapshot.state = verifyState(snapshot.state);
@@ -501,7 +500,9 @@ function initApp() {
       }
       syncMessage('클라우드 저장 완료');
     } catch (error) {
-      syncMessage(error instanceof TypeError ? '연결을 확인하고 다시 동기화합니다.' : error.message);
+      const notice = error.cause === 401 ? '다시 로그인하면 기기 간 동기화를 이어갈 수 있습니다.' :
+        error.cause === 503 ? '클라우드 저장소를 연결해야 합니다. 기록은 이 기기에 저장합니다.' : '';
+      syncMessage(notice);
     } finally {
       cloudBusy = false;
     }
@@ -1202,7 +1203,6 @@ function initApp() {
 
   render();
   if (cloudEnabled) {
-    syncPanel.hidden = false;
     syncPanel.addEventListener('click', e => {
       const action = e.target.closest('[data-do]')?.dataset.do;
       if (!cloudConflict || !['sync-use-cloud', 'sync-use-device'].includes(action)) return;
