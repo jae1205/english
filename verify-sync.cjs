@@ -10,6 +10,8 @@ const words = require('./TOEIC650-vocabulary.json').words;
 const cloudHtml = fs.readFileSync('./study/index.html', 'utf8');
 const script = cloudHtml.match(/<script>\s*([^]*?)<\/script>/)[1];
 const vocabulary = cloudHtml.match(/<script id="vocabulary" type="application\/json">([^]*?)<\/script>/)[1];
+assert.doesNotMatch(cloudHtml.split('<main id="app"')[0], /id="(?:banner|sync-status|record-notices)"/);
+assert.doesNotMatch(script, /학습 기록 확인 중|클라우드에 저장 중/);
 const storageKey = 'toeic650.study.v2';
 let redisValue = null;
 let storageUnavailable = false;
@@ -29,15 +31,18 @@ async function request(options = {}, cookie = '') {
 
 function mount(cookie, initial) {
   const storage = new Map(initial ? [[storageKey, JSON.stringify(initial)]] : []);
-  const status = { addEventListener() {}, innerHTML: '' };
+  const status = { hidden: true, innerHTML: '' };
   const handlers = {};
   const main = {
-    innerHTML: '', querySelector: () => null,
+    innerHTML: '',
+    querySelector(key) {
+      return key === '#record-notices' && this.innerHTML.includes('id="record-notices"') ? status : null;
+    },
     addEventListener: (name, handler) => { handlers[name] = handler; }
   };
   const nav = { addEventListener: (_, handler) => { handlers.nav = handler; } };
   const nodes = {
-    '#app': main, '#banner': {}, '#sync-status': status, '#vocabulary': { textContent: vocabulary }, nav
+    '#app': main, '#vocabulary': { textContent: vocabulary }, nav
   };
   vm.runInNewContext(script, {
     document: {
@@ -103,6 +108,8 @@ async function run() {
   old.draft.answers[321] = '저장 중인 답';
   const desktop = mount(cookie, old);
   await turn();
+  assert.doesNotMatch(desktop.main.innerHTML, /클라우드 저장 완료|id="record-notices"/);
+  desktop.tab('export');
   assert.match(desktop.status.innerHTML, /클라우드 저장 완료/);
   assert.equal(JSON.parse(redisValue).version, 1);
   desktop.tab('flash-pick');
@@ -131,13 +138,18 @@ async function run() {
   await turn();
   desktop.action('flash-first');
   await turn();
+  assert.doesNotMatch(desktop.main.innerHTML, /두 기록을 보존|id="record-notices"/);
+  desktop.tab('export');
   assert.match(desktop.status.innerHTML, /두 기록을 보존/);
+  assert.match(desktop.status.innerHTML, /sync-use-cloud/);
+  assert.match(desktop.status.innerHTML, /sync-use-device/);
   assert.equal(desktop.cached().cardSets[301].position, 0);
   assert.equal(JSON.parse(redisValue).state.cardSets[301].position, 3);
 
   storageUnavailable = true;
   phone.action('flash-complete');
   await turn();
+  phone.tab('export');
   assert.equal(phone.status.hidden, true);
   assert.equal(phone.status.innerHTML, '');
   assert.equal(phone.cached().cloudSync.pending, true);

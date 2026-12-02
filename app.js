@@ -290,9 +290,7 @@ function initApp() {
   const deck = JSON.parse(document.querySelector('#vocabulary').textContent);
   const words = deck.words;
   const app = document.querySelector('#app');
-  const banner = document.querySelector('#banner');
   const cloudEnabled = document.documentElement?.hasAttribute('data-progress-sync') ?? false;
-  const syncPanel = document.querySelector('#sync-status');
   const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
   ));
@@ -330,6 +328,8 @@ function initApp() {
   let cloudPending = false;
   let cloudBusy = false;
   let cloudConflict = null;
+  let recordNotice = '';
+  let syncNotice = '';
   const writerId = () => globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random();
   const storedStudy = () => localStorage.getItem(STORAGE) ?? localStorage.getItem(LEGACY_STORAGE);
   const hasProgress = record => record.attempts.length || record.marked.length || record.draft ||
@@ -342,6 +342,7 @@ function initApp() {
     cloudVersion = Number.isSafeInteger(sync?.version) && sync.version >= 0 ? sync.version : null;
     cloudPending = sync?.pending === true || (cloudVersion === null && Boolean(hasProgress(state)));
     cloudConflict = null;
+    syncNotice = '';
   }
 
   function writeLocal(record, pending) {
@@ -362,9 +363,9 @@ function initApp() {
     if (stored) restoreStored(JSON.parse(stored));
   } catch {
     try { readError = Boolean(storedStudy()); } catch { canPersist = false; }
-    if (readError) banner.textContent = '저장된 기록을 읽지 못했습니다. 내보내기 메뉴에서 JSON 백업을 불러올 수 있습니다.';
+    if (readError) recordNotice = '저장된 기록을 읽지 못했습니다. JSON 백업을 불러올 수 있습니다.';
   }
-  if (!canPersist) banner.textContent = '이 브라우저에서 자동 저장이 꺼져 있습니다. 창을 닫기 전에 기록 JSON을 다운로드하세요.';
+  if (!canPersist) recordNotice = '이 브라우저에서 자동 저장이 꺼져 있습니다. 창을 닫기 전에 기록 JSON을 다운로드하세요.';
 
   function save(next, replace = false) {
     const candidate = { ...next, revision: state.revision + 1 };
@@ -378,7 +379,7 @@ function initApp() {
         if (previous) {
           restoreStored(previous);
           show('learn');
-          banner.textContent = '다른 탭에서 기록이 갱신되어 최신 기록을 열었습니다.';
+          setRecordNotice('다른 탭에서 기록이 갱신되어 최신 기록을 열었습니다.');
           if (cloudEnabled) void syncProgress();
           return false;
         }
@@ -387,21 +388,37 @@ function initApp() {
         readError = false;
       } catch {
         canPersist = false;
-        banner.textContent = '자동 저장에 실패했습니다. 창을 닫기 전에 기록 JSON을 다운로드하세요.';
+        setRecordNotice('자동 저장에 실패했습니다. 창을 닫기 전에 기록 JSON을 다운로드하세요.');
       }
     }
     state = candidate;
     if (cloudEnabled) {
       cloudPending = true;
+      if (!cloudConflict) syncMessage('');
       void syncProgress();
     }
     return true;
   }
 
+  function renderRecordNotices() {
+    if (view !== 'export') return;
+    const panel = app.querySelector('#record-notices');
+    if (!panel) return;
+    const messages = [recordNotice, syncNotice].filter(Boolean);
+    panel.hidden = !messages.length && !cloudConflict;
+    panel.innerHTML = messages.map(message => '<p class="muted">' + escape(message) + '</p>').join('') +
+      (cloudConflict ? '<div class="actions">' + button('클라우드 기록 불러오기', 'sync-use-cloud') +
+        button('이 기기 기록 저장', 'sync-use-device') + '</div>' : '');
+  }
+
+  function setRecordNotice(message) {
+    recordNotice = message;
+    renderRecordNotices();
+  }
+
   function syncMessage(message) {
-    syncPanel.hidden = !message;
-    syncPanel.innerHTML = message ? '<span>' + escape(message) + '</span>' + (cloudConflict ?
-      button('클라우드 기록 불러오기', 'sync-use-cloud') + button('이 기기 기록 저장', 'sync-use-device') : '') : '';
+    syncNotice = message;
+    renderRecordNotices();
   }
 
   function refreshSyncedView() {
@@ -424,7 +441,7 @@ function initApp() {
       writeLocal(state, cloudPending);
     } catch {
       canPersist = false;
-      banner.textContent = '기기 저장에 실패했습니다. 클라우드 저장 상태를 확인해 주세요.';
+      setRecordNotice('기기 저장에 실패했습니다. 클라우드 저장 상태를 확인해 주세요.');
     }
   }
 
@@ -467,7 +484,6 @@ function initApp() {
     try {
       readOtherTab();
       if (cloudVersion === null || !cloudPending) {
-        if (cloudVersion === null) syncMessage('학습 기록 확인 중…');
         const snapshot = await cloudRequest();
         readOtherTab();
         if (snapshot.version === 0 && hasProgress(state)) cloudPending = true;
@@ -483,7 +499,6 @@ function initApp() {
       }
       while (cloudPending) {
         const pending = state;
-        syncMessage('클라우드에 저장 중…');
         const snapshot = await cloudRequest({ version: cloudVersion, state: verifyState(pending) });
         if (readOtherTab()) return;
         if (snapshot.conflict && snapshot.version === 0) {
@@ -506,6 +521,20 @@ function initApp() {
     } finally {
       cloudBusy = false;
     }
+  }
+
+  function resolveCloudConflict(useCloud) {
+    if (!cloudConflict) return;
+    const backup = useCloud ? verifyState(state) : cloudConflict.state;
+    if (backup) download('TOEIC650-sync-backup-' + dateAt() + '.json', backup);
+    if (useCloud) applyCloud(cloudConflict);
+    else {
+      cloudVersion = cloudConflict.version;
+      cloudConflict = null;
+      persistCloudState();
+    }
+    syncMessage('');
+    void syncProgress();
   }
 
   function show(next, focus = true) {
@@ -533,6 +562,7 @@ function initApp() {
       skim: skimScreen, quiz: quizScreen, result: resultScreen, words: wordScreen, weak: weakScreen,
       history: historyScreen, export: exportScreen };
     app.innerHTML = screens[view]();
+    renderRecordNotices();
   }
 
   function dashboard() {
@@ -949,9 +979,13 @@ function initApp() {
     return title('JSON 내보내기') +
       '<section class="panel"><h2>ChatGPT RC 출제용</h2><p class="subtitle muted">원하는 범위를 누르면 100단어를 내려받을 수 있습니다. 받은 JSON을 RC 대화에 첨부하세요.</p>' +
       '<div class="export-grid">' + batches + '</div></section>' +
-      '<section class="panel"><h2>학습 기록과 백업</h2><p class="subtitle muted">시험 답안과 진행 상황은 이 브라우저에 자동 저장됩니다. 다른 기기나 브라우저에서 이어 하려면 기록 JSON을 불러오세요.</p>' +
+      '<section class="panel"><h2>학습 기록과 백업</h2><p class="subtitle muted">' + (cloudEnabled ?
+        '클라우드 저장이 완료되면 다른 기기에서도 같은 단어장에 로그인해 이어서 공부할 수 있습니다.' :
+        '시험 답안과 진행 상황은 이 브라우저에 자동 저장됩니다. 다른 기기나 브라우저에서 이어 하려면 기록 JSON을 불러오세요.') +
+      '</p>' +
       '<div class="actions">' + button('기록 JSON 다운로드', 'export-state') +
-      button('기록 JSON 불러오기', 'import-state') + '<input id="import-state" type="file" accept=".json,application/json" hidden></div></section>';
+      button('기록 JSON 불러오기', 'import-state') + '<input id="import-state" type="file" accept=".json,application/json" hidden></div>' +
+      '<div id="record-notices" role="status" hidden></div></section>';
   }
 
   function download(name, data) {
@@ -1017,15 +1051,13 @@ function initApp() {
     } else if (target.id === 'import-state' && target.files.length) {
       try {
         const imported = verifyState(JSON.parse(await target.files[0].text()));
-        const hasProgress = readError || state.attempts.length || state.marked.length || state.draft ||
-          Object.keys(state.paused).length;
-        if (hasProgress && !confirm('현재 학습 기록을 이 백업으로 바꿀까요?')) return;
+        if ((readError || hasProgress(state)) && !confirm('현재 학습 기록을 이 백업으로 바꿀까요?')) return;
         if (save(imported, true)) {
-          show('learn');
-          banner.textContent = '학습 기록을 불러왔습니다.';
+          setRecordNotice('학습 기록을 불러왔습니다.');
+          show('export', false);
         }
       } catch (error) {
-        banner.textContent = '기록을 불러올 수 없습니다. 이 앱에서 내보낸 기록 JSON을 선택하세요.';
+        setRecordNotice('기록을 불러올 수 없습니다. 이 앱에서 내보낸 기록 JSON을 선택하세요.');
       } finally {
         target.value = '';
       }
@@ -1198,25 +1230,15 @@ function initApp() {
       case 'import-state':
         app.querySelector('#import-state').click();
         break;
+      case 'sync-use-cloud':
+      case 'sync-use-device':
+        resolveCloudConflict(action === 'sync-use-cloud');
+        break;
     }
   });
 
   render();
   if (cloudEnabled) {
-    syncPanel.addEventListener('click', e => {
-      const action = e.target.closest('[data-do]')?.dataset.do;
-      if (!cloudConflict || !['sync-use-cloud', 'sync-use-device'].includes(action)) return;
-      const useCloud = action === 'sync-use-cloud';
-      const backup = useCloud ? verifyState(state) : cloudConflict.state;
-      if (backup) download('TOEIC650-sync-backup-' + dateAt() + '.json', backup);
-      if (useCloud) applyCloud(cloudConflict);
-      else {
-        cloudVersion = cloudConflict.version;
-        cloudConflict = null;
-        persistCloudState();
-      }
-      void syncProgress();
-    });
     window.addEventListener('focus', syncProgress);
     window.addEventListener('online', syncProgress);
     setInterval(() => { if (!document.hidden) void syncProgress(); }, 30000);
